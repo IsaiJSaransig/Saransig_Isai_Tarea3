@@ -1,0 +1,31 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-udla-iac-demo/providers/Microsoft.Storage/storageAccounts/stdevopsjlwvsv65md3ba",
+      "type": "Microsoft.Storage/storageAccounts",
+      "name": "stdevopsjlwvsv65md3ba",
+      "apiVersion": "2023-05-01",
+      "location": "eastus",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "tags": {
+        "proyecto": "diplomado-devops",
+        "entorno": "test",
+        "responsable": "equipo-estudiante"
+      },
+      "properties": {
+        "supportsHttpsTrafficOnly": true,
+        "minimumTlsVersion": "TLS1_2",
+        "allowBlobPublicAccess": false,
+        "accessTier": "Hot"
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "storageAccountId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-udla-iac-demo/providers/Microsoft.Storage/storageAccounts/stdevopsjlwvsv65md3ba",
+    "storageAccountName": "stdevopsjlwvsv65md3ba"
+  }
+}
