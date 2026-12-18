@@ -9,6 +9,34 @@ Ejemplo didáctico original de apoyo a los **tres materiales propios** y la **Ta
 - `params/dev.bicepparam` y `params/test.bicepparam`: dos configuraciones de entorno.
 - `app/`: portal Python y ruta de salud configurable mediante `MAINTENANCE_MODE`.
 - `tests/`: pruebas automatizadas de la aplicación.
+- `.github/workflows/ci.yml`: pruebas, construcción de ambas imágenes, comprobación HTTP y publicación en GHCR.
+
+## Versiones y límite de pedidos
+
+`GET /pedidos/limite` devuelve la versión ejecutada y el límite como un número. La variable `LIMITE_PEDIDOS` prevalece sobre el límite incluido en cada imagen. La ruta `GET /salud` conserva su comportamiento existente; el modo de mantenimiento está desactivado por defecto.
+
+| Imagen | Versión | Límite predeterminado |
+| --- | --- | ---: |
+| `ghcr.io/isaijsaransig/saransig_isai_tarea3:1.0` | 1.0 | 10 |
+| `ghcr.io/isaijsaransig/saransig_isai_tarea3:2.0` | 2.0 | 20 |
+
+El pipeline construye las dos versiones, verifica `/salud` y `/pedidos/limite` (incluyendo la prioridad de `LIMITE_PEDIDOS=5`) y publica las mismas imágenes verificadas en GHCR. Las referencias inmutables de publicación son:
+
+| Versión | Digest GHCR |
+| --- | --- |
+| 1.0 | Pendiente de la ejecución de publicación |
+| 2.0 | Pendiente de la ejecución de publicación |
+
+## Desarrollo, pruebas y recuperación
+
+Los contenedores usan el mismo artefacto 2.0 con límites diferentes; recuperar `test` significa ejecutar la imagen anterior 1.0, sin reconstrucción y sin cambiar `dev`.
+
+| Escenario | Desarrollo (`dev`) | Pruebas (`test`) |
+| --- | --- | --- |
+| Inicial | v2.0 — 5 pedidos (configurado) | v2.0 — 20 pedidos (predeterminado) |
+| Recuperación | v2.0 — 5 pedidos (sin cambios) | v1.0 — 10 pedidos (predeterminado) |
+
+Las ejecuciones de construcción y publicación están disponibles en [GitHub Actions](https://github.com/IsaiJSaransig/Saransig_Isai_Tarea3/actions/workflows/ci.yml).
 
 ## Modo de mantenimiento y comprobación de entrega
 

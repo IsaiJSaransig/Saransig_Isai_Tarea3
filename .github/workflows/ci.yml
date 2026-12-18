@@ -271,9 +271,17 @@ jobs:
           retention-days: 7
 
   comprobar_imagen:
-    name: Comprobar imagen Docker
+    name: Comprobar imagen Docker ${{ matrix.version }}
     needs: [validar_iac, probar_app]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '1.0'
+            limite: '10'
+          - version: '2.0'
+            limite: '20'
 
     steps:
       - name: Descargar repositorio
@@ -281,23 +289,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Construir imagen
+      - name: Construir imagen ${{ matrix.version }}
         shell: bash
         run: |
           docker build \
             --platform linux/amd64 \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t portal-pedidos:ci .
+            --build-arg APP_VERSION='${{ matrix.version }}' \
+            --build-arg LIMITE_PEDIDOS_DEFAULT='${{ matrix.limite }}' \
+            -t 'portal-pedidos:${{ matrix.version }}' .
 
-      - name: Ejecutar y comprobar contenedor
+      - name: Comprobar ruta de salud y límite predeterminado
         shell: bash
         run: |
           docker run -d \
-            --name portal-ci \
+            --name portal-ci-default \
             -p 127.0.0.1:8080:8080 \
-            -e APP_ENV=test \
-            portal-pedidos:ci
+            -e MAINTENANCE_MODE=false \
+            'portal-pedidos:${{ matrix.version }}'
 
           for intento in {1..15}; do
             if curl -fsS --max-time 2 \
@@ -307,47 +317,72 @@ jobs:
             sleep 1
           done
 
-          VERSION=$(python3 -c "from app.main import APP_VERSION; print(APP_VERSION)")
+          curl --fail --silent --show-error \
+            http://127.0.0.1:8080/salud | \
+            jq -e --arg version '${{ matrix.version }}' \
+              '.aplicacion == "portal-pedidos"
+              and .estado == "activo"
+              and .version == $version'
 
-          STATUS=$(curl -sS --max-time 5 \
-            -o /tmp/respuesta.json \
-            -w '%{http_code}' \
-            http://127.0.0.1:8080/salud)
+          curl --fail --silent --show-error \
+            http://127.0.0.1:8080/pedidos/limite | \
+            jq -e --arg version '${{ matrix.version }}' \
+              --argjson limite '${{ matrix.limite }}' \
+              '.aplicacion == "portal-pedidos"
+              and .version == $version
+              and .limite_pedidos == $limite'
 
-          test "$STATUS" = "200"
+          docker rm -f portal-ci-default
 
-          cat /tmp/respuesta.json
+      - name: Comprobar que LIMITE_PEDIDOS sobrescribe el valor predeterminado
+        shell: bash
+        run: |
+          docker run -d \
+            --name portal-ci-override \
+            -p 127.0.0.1:8080:8080 \
+            -e MAINTENANCE_MODE=false \
+            -e LIMITE_PEDIDOS=5 \
+            'portal-pedidos:${{ matrix.version }}'
 
-          jq -e --arg version "$VERSION" \
-            '.aplicacion == "portal-pedidos"
-            and .estado == "activo"
-            and .entorno == "test"
-            and .version == $version' \
-            /tmp/respuesta.json
+          for intento in {1..15}; do
+            if curl -fsS --max-time 2 \
+              http://127.0.0.1:8080/pedidos/limite > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl --fail --silent --show-error \
+            http://127.0.0.1:8080/pedidos/limite | \
+            jq -e --arg version '${{ matrix.version }}' \
+              '.aplicacion == "portal-pedidos"
+              and .version == $version
+              and .limite_pedidos == 5'
+
+          docker rm -f portal-ci-override
 
       - name: Exportar imagen comprobada
         shell: bash
         run: |
           mkdir -p build/docker
 
-          docker save portal-pedidos:ci \
-            | gzip -1 > build/docker/portal-pedidos.tar.gz
+          docker save 'portal-pedidos:${{ matrix.version }}' \
+            | gzip -1 > 'build/docker/portal-pedidos-${{ matrix.version }}.tar.gz'
 
-          docker image inspect portal-pedidos:ci \
+          docker image inspect 'portal-pedidos:${{ matrix.version }}' \
             --format '{{.Id}}' > build/docker/image-id.txt
 
           git rev-parse HEAD > build/docker/commit.txt
 
-          python3 -c "from app.main import APP_VERSION; print(APP_VERSION)" \
-            > build/docker/version.txt
+          printf '%s\n' '${{ matrix.version }}' > build/docker/version.txt
 
           cd build/docker
-          sha256sum portal-pedidos.tar.gz > SHA256SUMS
+          sha256sum 'portal-pedidos-${{ matrix.version }}.tar.gz' > SHA256SUMS
 
       - name: Conservar imagen comprobada
         uses: actions/upload-artifact@v7
         with:
-          name: imagen-docker-${{ github.run_attempt }}
+          name: imagen-docker-${{ matrix.version }}
           path: build/docker/
           if-no-files-found: error
           retention-days: 1
@@ -356,8 +391,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          docker logs portal-ci 2>&1 || true
-          docker rm -f portal-ci || true
+          docker logs portal-ci-default 2>&1 || true
+          docker logs portal-ci-override 2>&1 || true
+          docker rm -f portal-ci-default portal-ci-override || true
 
           
   publicar_imagen:
@@ -380,27 +416,32 @@ jobs:
       packages: write
 
     steps:
-      - name: Descargar imagen comprobada
+      - name: Descargar imagen 1.0 comprobada
         uses: actions/download-artifact@v8
         with:
-          name: imagen-docker-${{ github.run_attempt }}
-          path: salida/docker
+          name: imagen-docker-1.0
+          path: salida/docker/1.0
+
+      - name: Descargar imagen 2.0 comprobada
+        uses: actions/download-artifact@v8
+        with:
+          name: imagen-docker-2.0
+          path: salida/docker/2.0
 
       - name: Verificar y recuperar imagen
         shell: bash
         run: |
-          cd salida/docker
-
-          test "$(cat commit.txt)" = "$GITHUB_SHA"
-
-          sha256sum -c SHA256SUMS
-
-          docker load -i portal-pedidos.tar.gz
-
-          IMAGE_ID=$(docker image inspect portal-pedidos:ci \
-            --format '{{.Id}}')
-
-          test "$IMAGE_ID" = "$(cat image-id.txt)"
+          set -euo pipefail
+          for VERSION in 1.0 2.0; do
+            cd "$GITHUB_WORKSPACE/salida/docker/$VERSION"
+            test "$(cat commit.txt)" = "$GITHUB_SHA"
+            test "$(cat version.txt)" = "$VERSION"
+            sha256sum -c SHA256SUMS
+            docker load -i "portal-pedidos-${VERSION}.tar.gz"
+            IMAGE_ID=$(docker image inspect "portal-pedidos:${VERSION}" \
+              --format '{{.Id}}')
+            test "$IMAGE_ID" = "$(cat image-id.txt)"
+          done
 
       - name: Autenticarse en GHCR
         shell: bash
@@ -415,49 +456,32 @@ jobs:
       - name: Etiquetar y publicar imagen
         shell: bash
         run: |
+          set -euo pipefail
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-
-          VERSION=$(cat salida/docker/version.txt)
-
-          CHANNEL="stable"
-
-          if [[ "$GITHUB_REF" == "refs/heads/demo/version-candidata" ]]; then
-            CHANNEL="candidate"
-          fi
-
-          TAG="${CHANNEL}-${VERSION}-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-
-          REF="${IMAGE}:${TAG}"
-
-          docker tag portal-pedidos:ci "$REF"
-
-          docker push "$REF" | tee "$RUNNER_TEMP/push.log"
-
-          DIGEST=$(sed -nE \
-            's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' \
-            "$RUNNER_TEMP/push.log" | tail -1)
-
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-
           mkdir -p salida/referencia
 
-          printf '%s\n' "$REF" > salida/referencia/tag.txt
-          printf '%s\n' "${IMAGE}@${DIGEST}" > salida/referencia/digest.txt
+          for VERSION in 1.0 2.0; do
+            REF="${IMAGE}:${VERSION}"
+            docker tag "portal-pedidos:${VERSION}" "$REF"
+            docker push "$REF" | tee "$RUNNER_TEMP/push-${VERSION}.log"
+            DIGEST=$(sed -nE \
+              's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' \
+              "$RUNNER_TEMP/push-${VERSION}.log" | tail -1)
+            [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf '%s\n' "$REF" > "salida/referencia/${VERSION}-tag.txt"
+            printf '%s\n' "${IMAGE}@${DIGEST}" \
+              > "salida/referencia/${VERSION}-digest.txt"
+            cp "salida/docker/${VERSION}/commit.txt" \
+              "salida/referencia/${VERSION}-commit.txt"
+            cp "salida/docker/${VERSION}/image-id.txt" \
+              "salida/referencia/${VERSION}-image-id.txt"
 
-          cp salida/docker/commit.txt salida/referencia/
-          cp salida/docker/image-id.txt salida/referencia/
-          cp salida/docker/version.txt salida/referencia/
-
-          echo "Imagen publicada: $REF"
-          echo "Referencia exacta: ${IMAGE}@${DIGEST}"
-
-          {
-            echo "### Imagen publicada"
-            echo "- Version: $VERSION"
-            echo "- Canal: $CHANNEL"
-            echo "- Etiqueta: $REF"
-            echo "- Digest: ${IMAGE}@${DIGEST}"
-          } >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Imagen ${VERSION} publicada"
+              echo "- Etiqueta: $REF"
+              echo "- Digest: ${IMAGE}@${DIGEST}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Conservar referencia publicada
         uses: actions/upload-artifact@v7

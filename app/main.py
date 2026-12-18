@@ -18,15 +18,41 @@ def estado_salud():
     return ("mantenimiento", 503) if mantenimiento else ("activo", 200)
 
 
+def version_aplicacion():
+    return os.environ.get("APP_VERSION", "1.0")
+
+
+def obtener_limite_pedidos():
+    version = version_aplicacion()
+    limite_predeterminado = "20" if version == "2.0" else "10"
+    limite = os.environ.get(
+        "LIMITE_PEDIDOS",
+        os.environ.get("LIMITE_PEDIDOS_DEFAULT", limite_predeterminado),
+    )
+    return int(limite)
+
+
 class Manejador(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/", "/salud"):
+        if self.path == "/pedidos/limite":
+            respuesta = {
+                "aplicacion": "portal-pedidos",
+                "version": version_aplicacion(),
+                "limite_pedidos": obtener_limite_pedidos(),
+            }
+            codigo = 200
+        elif self.path in ("/", "/salud"):
+            # La ruta de salud refleja mantenimiento; la pagina principal sigue activa.
+            estado, codigo = estado_salud() if self.path == "/salud" else ("activo", 200)
+            respuesta = {
+                "aplicacion": "portal-pedidos",
+                "estado": estado,
+                "version": version_aplicacion(),
+            }
+        else:
             self.send_error(404, "Ruta no encontrada")
             return
 
-        # La ruta de salud refleja mantenimiento; la pagina principal sigue activa.
-        estado, codigo = estado_salud() if self.path == "/salud" else ("activo", 200)
-        respuesta = {"aplicacion": "portal-pedidos", "estado": estado, "version": "1.0"}
         datos = json.dumps(respuesta).encode("utf-8")
         self.send_response(codigo)
         self.send_header("Content-Type", "application/json; charset=utf-8")
